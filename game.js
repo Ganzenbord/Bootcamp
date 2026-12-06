@@ -1,12 +1,10 @@
-// game.js — rendering, input en spelloop. Score- en economielogica komen uit score.js en economy.js.
+// game.js — tekenen, input en schermen. Spelregels staan in engine.js, score in score.js, economie in economy.js.
 (function () {
   'use strict';
 
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
   const BEST_KEY = 'dorpswacht-best';
-  const HERO_SPEED = 260; // px per seconde
-  const BULLET_SPEED = 480;
   const MENU_INPUT_LOCK_MS = 500; // voorkomt per ongeluk tikken op een knop vlak na einde golf
   const REPAIR_BETWEEN_WAVES = 0.3; // 30% van max dorps-HP
 
@@ -22,8 +20,6 @@
   window.addEventListener('resize', resize);
   resize();
 
-  const villageTop = () => H - 90;
-
   function loadBest() {
     try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { return 0; }
   }
@@ -31,34 +27,25 @@
     try { localStorage.setItem(BEST_KEY, String(v)); } catch (e) { /* privémodus */ }
   }
 
-  let g; // spelstaat
+  // g = schermstaat (modus, knoppen, effecten); g.w = spelwereld uit engine.js
+  let g;
   function newGame() {
-    const upgrades = Economy.createUpgrades();
-    const maxHp = Economy.upgradeValue('walls', 0);
     g = {
       mode: 'play',
-      score: Score.createScore(),
       best: loadBest(),
-      gold: 0,
-      upgrades,
-      villageHp: maxHp,
-      hero: { x: W / 2, y: villageTop() - 60, tx: W / 2, ty: villageTop() - 60, cooldown: 0 },
-      zombies: [],
-      bullets: [],
+      w: Engine.createWorld({ W, H, wave: 1 }),
       floaters: [],
       buttons: [],
+      inputLockedUntil: 0,
     };
-    startWave(1);
   }
 
-  function startWave(n) {
-    g.wave = Economy.waveConfig(n);
-    g.spawned = 0;
-    g.spawnTimer = 0;
+  function nextWave() {
+    Engine.startWave(g.w, g.w.wave.wave + 1);
     g.mode = 'play';
   }
 
-  function stat(type) { return Economy.upgradeValue(type, g.upgrades[type]); }
+  function stat(type) { return Engine.stat(g.w, type); }
 
   // ---------- Input: één duim (touch) of muis via Pointer Events ----------
   let pointerDown = false;
@@ -70,19 +57,14 @@
     e.preventDefault();
     pointerDown = true;
     const p = pointerPos(e);
-    if (g.mode === 'play') setHeroTarget(p);
+    if (g.mode === 'play') Engine.setTarget(g.w, p.x, p.y);
     else if (performance.now() >= g.inputLockedUntil) tapButtons(p);
   });
   canvas.addEventListener('pointermove', (e) => {
-    if (pointerDown && g.mode === 'play') setHeroTarget(pointerPos(e));
+    if (pointerDown && g.mode === 'play') { const p = pointerPos(e); Engine.setTarget(g.w, p.x, p.y); }
   });
   window.addEventListener('pointerup', () => { pointerDown = false; });
   window.addEventListener('pointercancel', () => { pointerDown = false; });
-
-  function setHeroTarget(p) {
-    g.hero.tx = clamp(p.x, 16, W - 16);
-    g.hero.ty = clamp(p.y, 70, villageTop() - 20);
-  }
 
   function tapButtons(p) {
     for (const b of g.buttons) {
@@ -95,89 +77,26 @@
 
   // ---------- Update ----------
   function update(dt) {
-    if (g.mode !== 'play') return;
-    const ms = dt * 1000;
-    g.score = Score.addTime(g.score, ms);
-
-    // Zombies laten verschijnen
-    const w = g.wave;
-    g.spawnTimer -= ms;
-    if (g.spawned < w.zombieCount && g.spawnTimer <= 0) {
-      g.zombies.push({ x: 20 + Math.random() * (W - 40), y: -20, hp: w.zombieHp, maxHp: w.zombieHp });
-      g.spawned++;
-      g.spawnTimer = w.spawnIntervalMs;
-    }
-
-    // Held beweegt naar het getikte punt
-    const h = g.hero;
-    const dx = h.tx - h.x, dy = h.ty - h.y, dist = Math.hypot(dx, dy);
-    if (dist > 1) {
-      const step = Math.min(dist, HERO_SPEED * dt);
-      h.x += (dx / dist) * step;
-      h.y += (dy / dist) * step;
-    }
-
-    // Zombies lopen naar het dorp en vallen de muur aan
-    const wallY = villageTop() - 12;
-    for (const z of g.zombies) {
-      if (z.y < wallY) z.y = Math.min(wallY, z.y + w.zombieSpeed * dt);
-      else g.villageHp -= w.zombieDps * dt;
-    }
-
-    // Held schiet automatisch op de dichtstbijzijnde zombie binnen bereik
-    h.cooldown -= dt;
-    if (h.cooldown <= 0) {
-      const range = stat('range');
-      let target = null, best = Infinity;
-      for (const z of g.zombies) {
-        const d = Math.hypot(z.x - h.x, z.y - h.y);
-        if (d <= range && d < best) { best = d; target = z; }
-      }
-      if (target) {
-        g.bullets.push({ x: h.x, y: h.y, target, dmg: stat('damage') });
-        h.cooldown = 1 / stat('fireRate');
-      }
-    }
-
-    // Kogels volgen hun doel
-    for (const b of g.bullets) {
-      if (b.target.hp <= 0) { b.done = true; continue; }
-      const bx = b.target.x - b.x, by = b.target.y - b.y, bd = Math.hypot(bx, by);
-      const step = BULLET_SPEED * dt;
-      if (bd <= step + 10) {
-        b.target.hp -= b.dmg;
-        b.done = true;
-        if (b.target.hp <= 0) onKill(b.target);
-      } else {
-        b.x += (bx / bd) * step;
-        b.y += (by / bd) * step;
-      }
-    }
-    g.bullets = g.bullets.filter((b) => !b.done);
-    g.zombies = g.zombies.filter((z) => z.hp > 0);
-
     for (const f of g.floaters) { f.t -= dt; f.y -= 30 * dt; }
     g.floaters = g.floaters.filter((f) => f.t > 0);
+    if (g.mode !== 'play') return;
 
-    if (g.villageHp <= 0) {
-      g.villageHp = 0;
-      gameOver();
-    } else if (g.spawned >= w.zombieCount && g.zombies.length === 0) {
-      waveCleared();
+    g.w.W = W; g.w.H = H; // schermformaat kan veranderen (draaien)
+    Engine.step(g.w, dt);
+    for (const ev of g.w.events) {
+      if (ev.type === 'kill') {
+        g.floaters.push({ x: ev.x, y: ev.y, t: 0.8, text: '+' + ev.gold + (ev.combo > 1 ? '  combo ' + ev.combo : '') });
+      }
     }
-  }
+    g.w.events = [];
 
-  function onKill(z) {
-    g.gold += g.wave.goldPerKill;
-    g.score = Score.addKill(g.score);
-    g.floaters.push({ x: z.x, y: z.y, t: 0.8, text: '+' + g.wave.goldPerKill });
+    if (g.w.status === 'lost') gameOver();
+    else if (g.w.status === 'cleared') waveCleared();
   }
 
   function waveCleared() {
-    g.score = Score.addWaveCleared(g.score);
     const maxHp = stat('walls');
-    g.villageHp = Math.min(maxHp, g.villageHp + maxHp * REPAIR_BETWEEN_WAVES);
-    g.bullets = [];
+    g.w.villageHp = Math.min(maxHp, g.w.villageHp + maxHp * REPAIR_BETWEEN_WAVES);
     g.floaters = [];
     g.mode = 'shop';
     g.inputLockedUntil = performance.now() + MENU_INPUT_LOCK_MS;
@@ -186,19 +105,19 @@
   function gameOver() {
     g.mode = 'over';
     g.inputLockedUntil = performance.now() + MENU_INPUT_LOCK_MS;
-    const final = Score.computeScore(g.score);
+    const final = Score.computeScore(g.w.score);
     g.isRecord = final > g.best;
     g.best = Score.bestScore(g.best, final);
     saveBest(g.best);
   }
 
   function buy(type) {
-    const r = Economy.buyUpgrade(g.gold, g.upgrades, type);
+    const r = Economy.buyUpgrade(g.w.gold, g.w.upgrades, type);
     if (!r) return;
     const oldMax = stat('walls');
-    g.gold = r.gold;
-    g.upgrades = r.upgrades;
-    if (type === 'walls') g.villageHp += stat('walls') - oldMax; // extra muur = extra HP
+    g.w.gold = r.gold;
+    g.w.upgrades = r.upgrades;
+    if (type === 'walls') g.w.villageHp += stat('walls') - oldMax; // extra muur = extra HP
   }
 
   // ---------- Tekenen ----------
@@ -212,12 +131,12 @@
     drawVillage();
 
     // Bereik van de held
-    const h = g.hero;
+    const h = g.w.hero;
     ctx.strokeStyle = 'rgba(255,255,255,0.12)';
     ctx.beginPath(); ctx.arc(h.x, h.y, stat('range'), 0, Math.PI * 2); ctx.stroke();
 
     // Zombies
-    for (const z of g.zombies) {
+    for (const z of g.w.zombies) {
       ctx.fillStyle = '#7fb069';
       ctx.beginPath(); ctx.arc(z.x, z.y, 12, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#c0392b';
@@ -227,7 +146,7 @@
 
     // Kogels
     ctx.fillStyle = '#f9e79f';
-    for (const b of g.bullets) { ctx.beginPath(); ctx.arc(b.x, b.y, 3, 0, Math.PI * 2); ctx.fill(); }
+    for (const b of g.w.bullets) { ctx.beginPath(); ctx.arc(b.x, b.y, 3, 0, Math.PI * 2); ctx.fill(); }
 
     // Held + doelmarkering
     ctx.strokeStyle = 'rgba(255,255,255,0.35)';
@@ -252,7 +171,7 @@
   }
 
   function drawVillage() {
-    const top = villageTop();
+    const top = Engine.villageTop(g.w);
     ctx.fillStyle = '#6e4b2a';
     ctx.fillRect(0, top - 6, W, 8); // muur
     ctx.fillStyle = '#4a3b2a';
@@ -274,33 +193,39 @@
     ctx.font = 'bold 16px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.fillStyle = '#fff';
-    ctx.fillText('Score ' + Score.computeScore(g.score), 12, 22);
+    ctx.fillText('Score ' + Score.computeScore(g.w.score), 12, 22);
     ctx.fillStyle = '#f1c40f';
-    ctx.fillText('● ' + g.gold, 12, 44);
+    ctx.fillText('● ' + g.w.gold, 12, 44);
     ctx.textAlign = 'right';
     ctx.fillStyle = '#fff';
-    ctx.fillText('Golf ' + g.wave.wave, W - 12, 22);
-    bar(W - 132, 34, 120, 10, g.villageHp / maxHp, '#2ecc71');
+    ctx.fillText('Golf ' + g.w.wave.wave, W - 12, 22);
+    bar(W - 132, 34, 120, 10, g.w.villageHp / maxHp, '#2ecc71');
+    const combo = Score.activeCombo(g.w.score);
+    if (combo > 1) {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#f39c12';
+      ctx.fillText('Combo ' + combo + '  x' + Score.comboMultiplier(combo).toFixed(2), W / 2, 44);
+    }
   }
 
   function drawShop() {
     overlay();
     const bw = Math.min(320, W - 40), bh = 54, x = (W - bw) / 2;
     let y = Math.max(80, H / 2 - 190);
-    title('Golf ' + g.wave.wave + ' overleefd!', y);
+    title('Golf ' + g.w.wave.wave + ' overleefd!', y);
     ctx.font = '16px system-ui, sans-serif';
     ctx.fillStyle = '#f1c40f';
-    ctx.fillText('Goud: ' + g.gold + '   Dorp: ' + Math.ceil(g.villageHp) + '/' + stat('walls'), W / 2, y + 30);
+    ctx.fillText('Goud: ' + g.w.gold + '   Dorp: ' + Math.ceil(g.w.villageHp) + '/' + stat('walls'), W / 2, y + 30);
     y += 52;
     for (const type of Object.keys(Economy.UPGRADES)) {
-      const lvl = g.upgrades[type];
+      const lvl = g.w.upgrades[type];
       const cost = Economy.upgradeCost(type, lvl);
       const now = Economy.upgradeValue(type, lvl), next = Economy.upgradeValue(type, lvl + 1);
       const label = Economy.UPGRADES[type].label + ' ' + fmt(now) + ' → ' + fmt(next) + '  (' + cost + ' goud)';
-      button(x, y, bw, bh, label, g.gold >= cost, () => buy(type));
+      button(x, y, bw, bh, label, g.w.gold >= cost, () => buy(type));
       y += bh + 10;
     }
-    button(x, y + 8, bw, bh + 6, 'Volgende golf ▶', true, () => startWave(g.wave.wave + 1), '#27ae60');
+    button(x, y + 8, bw, bh + 6, 'Volgende golf ▶', true, nextWave, '#27ae60');
   }
 
   function drawGameOver() {
@@ -309,10 +234,11 @@
     title('Het dorp is gevallen', y);
     ctx.font = '18px system-ui, sans-serif';
     ctx.fillStyle = '#fff';
-    ctx.fillText('Score: ' + Score.computeScore(g.score) + (g.isRecord ? '  — nieuw record!' : ''), W / 2, y + 40);
-    ctx.fillText('Beste: ' + g.best + '   Golf: ' + g.wave.wave + '   Kills: ' + g.score.kills, W / 2, y + 68);
+    ctx.fillText('Score: ' + Score.computeScore(g.w.score) + (g.isRecord ? '  — nieuw record!' : ''), W / 2, y + 40);
+    ctx.fillText('Beste: ' + g.best + '   Golf: ' + g.w.wave.wave + '   Kills: ' + g.w.score.kills, W / 2, y + 68);
+    ctx.fillText('Beste combo: ' + g.w.score.maxCombo, W / 2, y + 94);
     const bw = Math.min(260, W - 40);
-    button((W - bw) / 2, y + 100, bw, 60, 'Opnieuw', true, newGame, '#27ae60');
+    button((W - bw) / 2, y + 120, bw, 60, 'Opnieuw', true, newGame, '#27ae60');
   }
 
   // ---------- Tekenhulpjes ----------

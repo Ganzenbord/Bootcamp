@@ -24,18 +24,52 @@ test('negatieve, nul of ongeldige tijd telt niet', () => {
   assert.equal(Score.addTime(s, Infinity), s);
 });
 
-test('kills en golven tellen mee', () => {
+test('losse kills (buiten combo-venster) en golven tellen mee', () => {
   let s = Score.createScore();
-  s = Score.addKill(Score.addKill(s));
+  s = Score.addKill(s);
+  s = Score.addTime(s, Score.COMBO_WINDOW_MS + 1);
+  s = Score.addKill(s);
   s = Score.addWaveCleared(s);
-  assert.equal(Score.computeScore(s), 2 * Score.POINTS_PER_KILL + Score.POINTS_PER_WAVE);
+  const tijd = Math.floor(s.survivedMs / 1000) * Score.POINTS_PER_SECOND;
+  assert.equal(s.combo, 1);
+  assert.equal(Score.computeScore(s), tijd + 2 * Score.POINTS_PER_KILL + Score.POINTS_PER_WAVE);
+});
+
+test('kills binnen het combo-venster verhogen de multiplier', () => {
+  let s = Score.createScore();
+  s = Score.addKill(s); // combo 1: 25
+  s = Score.addTime(s, 500);
+  s = Score.addKill(s); // combo 2: x1.25 = 31
+  s = Score.addTime(s, Score.COMBO_WINDOW_MS); // precies op de grens telt nog
+  s = Score.addKill(s); // combo 3: x1.5 = 38
+  assert.equal(s.combo, 3);
+  assert.equal(s.killPoints, 25 + 31 + 38);
+});
+
+test('combo vervalt na het venster en begint opnieuw bij 1', () => {
+  let s = Score.addKill(Score.addKill(Score.createScore()));
+  assert.equal(s.combo, 2);
+  s = Score.addTime(s, Score.COMBO_WINDOW_MS + 1);
+  assert.equal(Score.activeCombo(s), 0);
+  s = Score.addKill(s);
+  assert.equal(s.combo, 1);
+  assert.equal(s.maxCombo, 2);
+});
+
+test('combo-multiplier stijgt lineair en stopt bij het maximum', () => {
+  assert.equal(Score.comboMultiplier(0), 1);
+  assert.equal(Score.comboMultiplier(1), 1);
+  assert.equal(Score.comboMultiplier(2), 1.25);
+  assert.equal(Score.comboMultiplier(5), 2);
+  assert.equal(Score.comboMultiplier(9), Score.COMBO_MAX_MULTIPLIER);
+  assert.equal(Score.comboMultiplier(50), Score.COMBO_MAX_MULTIPLIER);
 });
 
 test('functies wijzigen de oude staat niet', () => {
   const s = Score.createScore();
   Score.addKill(s);
   Score.addTime(s, 5000);
-  assert.deepEqual(s, { survivedMs: 0, kills: 0, wavesCleared: 0 });
+  assert.deepEqual(s, Score.createScore());
 });
 
 test('bestScore houdt het hoogste en vangt een ontbrekend record op', () => {
